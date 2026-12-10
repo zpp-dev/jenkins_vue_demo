@@ -33,7 +33,6 @@ pipeline {
                 echo "===== 开始 Vue 项目构建 ====="
                 sh '''
                 set -e
-                cd jenkins_vue_demo
                 echo "===== 当前目录: $(pwd) ====="
                 node -v
                 npm -v
