@@ -52,7 +52,7 @@ pipeline {
         }
         stage('Verify') {
             steps {
-                sh 'cd jenkins_vue_demo && ls -la dist/'
+                sh 'ls -la dist/'
                 echo "构建完成：${env.BUILD_URL}"
             }
         }
@@ -64,7 +64,6 @@ pipeline {
                 echo "===== 构建 Docker 镜像 ${params.DOCKER_IMAGE_NAME}:${params.DOCKER_IMAGE_TAG} ====="
                 sh """
                 set -e
-                cd jenkins_vue_demo
 
                 printf '%s\\n' \\
                   'FROM nginx:alpine' \\
