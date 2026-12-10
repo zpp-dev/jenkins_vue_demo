@@ -1,0 +1,184 @@
+pipeline {
+    agent any
+    options { timeout(time: 30, unit: 'MINUTES') }
+    tools {
+        nodejs 'NodeJS-26.15.0'
+    }
+
+    parameters {
+        string(name: 'DOCKER_REGISTRY', defaultValue: '43.165.138.190', description: 'Harbor 服务器地址（含端口，如 43.165.138.190:80，默认 80 端口可省略）')
+        string(name: 'HARBOR_PROJECT', defaultValue: 'jenkins', description: 'Harbor 项目名称（需提前在 Harbor 中创建）')
+        string(name: 'DOCKER_IMAGE_NAME', defaultValue: 'jenkins-demo', description: 'Docker 镜像名称')
+        string(name: 'DOCKER_IMAGE_TAG', defaultValue: 'latest', description: 'Docker 镜像标签')
+        string(name: 'REMOTE_HOST', defaultValue: '43.163.224.166', description: 'Docker 应用服务器 IP（从 Harbor 拉取镜像并启动容器）')
+        string(name: 'REMOTE_DEPLOY_DIR', defaultValue: '/opt/docker/jenkins-demo', description: '远程服务器部署目录')
+        string(name: 'APP_PORT', defaultValue: '8080', description: '容器对外映射端口')
+        booleanParam(name: 'BUILD_DOCKER_IMAGE', defaultValue: true, description: '是否构建 Docker 镜像')
+        booleanParam(name: 'PUSH_IMAGE', defaultValue: true, description: '是否推送镜像到仓库')
+        booleanParam(name: 'DEPLOY_TO_REMOTE', defaultValue: true, description: '是否部署到远程服务器')
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                echo 'Checking out code...'
+                sh '''
+                rm -rf jenkins_vue_demo
+                git clone https://github.com/zpp-dev/jenkins_vue_demo.git
+                '''
+            }
+        }
+        stage('Vue Build') {
+            steps {
+                echo "===== 开始 Vue 项目构建 ====="
+                sh '''
+                set -e
+                cd jenkins_vue_demo
+                node -v
+                npm -v
+                npm ci
+                npm run build
+                '''
+            }
+        }
+        stage('Verify') {
+            steps {
+                sh 'cd jenkins_vue_demo && ls -la dist/'
+                echo "构建完成：${env.BUILD_URL}"
+            }
+        }
+        stage('Docker Build') {
+            when {
+                expression { return params.BUILD_DOCKER_IMAGE }
+            }
+            steps {
+                echo "===== 构建 Docker 镜像 ${params.DOCKER_IMAGE_NAME}:${params.DOCKER_IMAGE_TAG} ====="
+                sh """
+                set -e
+                cd jenkins_vue_demo
+
+                printf '%s\\n' \\
+                  'FROM nginx:alpine' \\
+                  'COPY dist/ /usr/share/nginx/html/' \\
+                  'EXPOSE 80' \\
+                  'CMD ["nginx", "-g", "daemon off;"]' \\
+                  > Dockerfile
+
+                docker build -t ${params.DOCKER_IMAGE_NAME}:${params.DOCKER_IMAGE_TAG} .
+                echo "镜像构建完成"
+                """
+            }
+        }
+        stage('Docker Push') {
+            when {
+                expression { return params.BUILD_DOCKER_IMAGE && params.PUSH_IMAGE }
+            }
+            steps {
+                echo "===== 推送 Docker 镜像到 Harbor ====="
+                withCredentials([usernamePassword(credentialsId: 'docker-registry-cred', usernameVariable: 'DOCKER_USER', passwordVariable: 'DOCKER_PASS')]) {
+                    sh """
+                    set -e
+                    echo "\$DOCKER_PASS" | docker login ${params.DOCKER_REGISTRY} -u "\$DOCKER_USER" --password-stdin
+                    FULL_IMAGE="${params.DOCKER_REGISTRY}/${params.HARBOR_PROJECT}/${params.DOCKER_IMAGE_NAME}:${params.DOCKER_IMAGE_TAG}"
+                    docker tag ${params.DOCKER_IMAGE_NAME}:${params.DOCKER_IMAGE_TAG} "\$FULL_IMAGE"
+                    docker push "\$FULL_IMAGE"
+                    echo "镜像推送完成: \$FULL_IMAGE"
+                    """
+                }
+            }
+        }
+        stage('Deploy to Remote') {
+            when {
+                expression { return params.DEPLOY_TO_REMOTE }
+            }
+            steps {
+                echo "===== 远程部署到 ${params.REMOTE_HOST} ====="
+                script {
+                    def imageRef = "${params.DOCKER_REGISTRY}/${params.HARBOR_PROJECT}/${params.DOCKER_IMAGE_NAME}:${params.DOCKER_IMAGE_TAG}"
+
+                    def remoteCmd = "set -e; " +
+                        "mkdir -p ${params.REMOTE_DEPLOY_DIR}; " +
+                        "echo '停止旧容器...'; " +
+                        "docker stop ${params.DOCKER_IMAGE_NAME} 2>/dev/null || true; " +
+                        "docker rm ${params.DOCKER_IMAGE_NAME} 2>/dev/null || true; " +
+                        "echo '拉取镜像 ${imageRef}...'; " +
+                        "docker pull ${imageRef}; " +
+                        "echo '启动新容器...'; " +
+                        "docker run -d --name ${params.DOCKER_IMAGE_NAME} -p ${params.APP_PORT}:80 --restart unless-stopped ${imageRef}; " +
+                        "echo '容器状态:'; " +
+                        "docker ps --filter name=${params.DOCKER_IMAGE_NAME}"
+
+                    withCredentials([
+                        sshUserPrivateKey(credentialsId: 'ssh-remote-server', keyFileVariable: 'SSH_KEY', usernameVariable: 'SSH_USER'),
+                        usernamePassword(credentialsId: 'docker-registry-cred', usernameVariable: 'DOCKER_USER', passwordVariable: 'DOCKER_PASS')
+                    ]) {
+                        sh """
+                        set -e
+                        echo "===== 远程服务器登录 Harbor ====="
+                        echo "\$DOCKER_PASS" | ssh -i \$SSH_KEY -o StrictHostKeyChecking=no \$SSH_USER@${params.REMOTE_HOST} "docker login ${params.DOCKER_REGISTRY} -u \$DOCKER_USER --password-stdin"
+                        echo "===== 执行远程部署 ====="
+                        ssh -i \$SSH_KEY -o StrictHostKeyChecking=no \$SSH_USER@${params.REMOTE_HOST} "${remoteCmd}"
+                        """
+                    }
+                }
+            }
+        }
+    }
+    post {
+        success {
+            echo "✅ 构建、镜像推送和远程部署全部成功"
+            script {
+                catchError(buildResult: 'SUCCESS', stageResult: 'SUCCESS') {
+                    mail to: '1432468608@qq.com',
+                         subject: "✅ 构建部署成功 - ${env.JOB_NAME} #${env.BUILD_NUMBER}",
+                         body: """【构建部署成功】
+
+基本信息
+  项目名称: ${env.JOB_NAME}
+  构建编号: #${env.BUILD_NUMBER}
+  触发人: ${env.BUILD_USER ?: 'SCM/Webhook 自动触发'}
+  Git分支: ${env.GIT_BRANCH ?: 'N/A'}
+  Git提交: ${env.GIT_COMMIT?.take(8) ?: 'N/A'}
+  构建耗时: ${currentBuild.durationString}
+
+部署信息
+  镜像地址: ${params.DOCKER_REGISTRY}/${params.HARBOR_PROJECT}/${params.DOCKER_IMAGE_NAME}:${params.DOCKER_IMAGE_TAG}
+  目标服务器: ${params.REMOTE_HOST}:${params.APP_PORT}
+  容器名称: ${params.DOCKER_IMAGE_NAME}
+
+构建地址
+  ${env.BUILD_URL}
+"""
+                }
+            }
+        }
+        failure {
+            echo "❌ 流程失败"
+            script {
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                    mail to: '1432468608@qq.com',
+                         subject: "❌ 构建部署失败 - ${env.JOB_NAME} #${env.BUILD_NUMBER}",
+                         body: """【构建部署失败】
+
+基本信息
+  项目名称: ${env.JOB_NAME}
+  构建编号: #${env.BUILD_NUMBER}
+  触发人: ${env.BUILD_USER ?: 'SCM/Webhook 自动触发'}
+  Git分支: ${env.GIT_BRANCH ?: 'N/A'}
+  Git提交: ${env.GIT_COMMIT?.take(8) ?: 'N/A'}
+  构建耗时: ${currentBuild.durationString}
+  失败阶段: ${env.STAGE_NAME ?: '未知（见日志）'}
+
+部署信息
+  镜像地址: ${params.DOCKER_REGISTRY}/${params.HARBOR_PROJECT}/${params.DOCKER_IMAGE_NAME}:${params.DOCKER_IMAGE_TAG}
+  目标服务器: ${params.REMOTE_HOST}:${params.APP_PORT}
+
+失败详情请查看构建日志（Console Output）
+构建地址
+  ${env.BUILD_URL}
+"""
+                }
+            }
+        }
+    }
+}
