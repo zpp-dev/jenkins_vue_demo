@@ -1,3 +1,35 @@
+// 获取本次构建相关的 Git 提交记录（优先 Jenkins 变更集，为空时回退到 workspace 的 git log）
+def getGitCommitLog(int maxCount = 5) {
+    def lines = []
+
+    currentBuild.changeSets.each { changeSet ->
+        changeSet.items.each { item ->
+            if (lines.size() < maxCount) {
+                def id = item.commitId ? item.commitId.take(8) : 'N/A'
+                def author = item.author?.fullName ?: 'N/A'
+                def msg = (item.msg ?: '').readLines().find { it.trim() } ?: '(无提交信息)'
+                lines << "${id} ${author}: ${msg}"
+            }
+        }
+    }
+
+    if (lines.isEmpty()) {
+        try {
+            def output = sh(
+                script: "git log -${maxCount} --pretty=format:'%h %an: %s' 2>/dev/null || true",
+                returnStdout: true
+            ).trim()
+            if (output) {
+                lines = output.split('\n').collect { it.toString() }
+            }
+        } catch (Exception e) {
+            lines << '无法获取提交记录'
+        }
+    }
+
+    return lines.isEmpty() ? '  N/A' : lines.collect { "  ${it}" }.join('\n')
+}
+
 pipeline {
     agent any
     options { timeout(time: 30, unit: 'MINUTES') }
@@ -149,10 +181,14 @@ pipeline {
   Git提交: ${env.GIT_COMMIT?.take(8) ?: 'N/A'}
   构建耗时: ${currentBuild.durationString}
 
+本次构建的 Git 提交记录
+${getGitCommitLog(1)}
+
 部署信息
   镜像地址: ${params.DOCKER_REGISTRY}/${params.HARBOR_PROJECT}/${params.DOCKER_IMAGE_NAME}:${params.DOCKER_IMAGE_TAG}
   目标服务器: ${params.REMOTE_HOST}:${params.APP_PORT}
   容器名称: ${params.DOCKER_IMAGE_NAME}
+  测试地址：${params.REMOTE_HOST}:${params.APP_PORT}
 
 构建地址
   ${env.BUILD_URL}
@@ -176,6 +212,9 @@ pipeline {
   Git提交: ${env.GIT_COMMIT?.take(8) ?: 'N/A'}
   构建耗时: ${currentBuild.durationString}
   失败阶段: ${env.STAGE_NAME ?: '未知（见日志）'}
+
+本次构建的 Git 提交记录
+${getGitCommitLog(5)}
 
 部署信息
   镜像地址: ${params.DOCKER_REGISTRY}/${params.HARBOR_PROJECT}/${params.DOCKER_IMAGE_NAME}:${params.DOCKER_IMAGE_TAG}
