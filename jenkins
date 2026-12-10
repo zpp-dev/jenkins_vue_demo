@@ -12,7 +12,7 @@ pipeline {
         string(name: 'DOCKER_IMAGE_TAG', defaultValue: 'latest', description: 'Docker 镜像标签')
         string(name: 'REMOTE_HOST', defaultValue: '43.163.224.166', description: 'Docker 应用服务器 IP（从 Harbor 拉取镜像并启动容器）')
         string(name: 'REMOTE_DEPLOY_DIR', defaultValue: '/opt/docker/jenkins-demo', description: '远程服务器部署目录')
-        string(name: 'APP_PORT', defaultValue: '8080', description: '容器对外映射端口')
+        string(name: 'APP_PORT', defaultValue: '8081', description: '容器对外映射端口')
         booleanParam(name: 'BUILD_DOCKER_IMAGE', defaultValue: true, description: '是否构建 Docker 镜像')
         booleanParam(name: 'PUSH_IMAGE', defaultValue: true, description: '是否推送镜像到仓库')
         booleanParam(name: 'DEPLOY_TO_REMOTE', defaultValue: true, description: '是否部署到远程服务器')
