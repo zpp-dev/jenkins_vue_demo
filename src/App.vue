@@ -8,7 +8,7 @@ import TheWelcome from './components/TheWelcome.vue'
     <img alt="Vue logo" class="logo" src="./assets/logo.svg" width="125" height="125" />
 
     <div class="wrapper">
-      <HelloWorld msg="Jenkins Vue前端项目构建测试(测试提交代码自动构建)" />
+      <HelloWorld msg="Jenkins Vue前端项目构建测试(测试提交代码自动构建)——测试回滚" />
     </div>
   </header>
 
