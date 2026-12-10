@@ -30,6 +30,17 @@ def getGitCommitLog(int maxCount = 5) {
     return lines.isEmpty() ? '  N/A' : lines.collect { "  ${it}" }.join('\n')
 }
 
+// 计算本次要部署的镜像 tag：发布用构建号（不可变版本），回滚用指定 tag
+def getDeployTag() {
+    if (params.ACTION == 'ROLLBACK') {
+        return params.ROLLBACK_TAG
+    }
+    if (params.BUILD_DOCKER_IMAGE && params.PUSH_IMAGE) {
+        return "${env.BUILD_NUMBER}"
+    }
+    return params.DOCKER_IMAGE_TAG
+}
+
 pipeline {
     agent any
     options { timeout(time: 30, unit: 'MINUTES') }
@@ -45,6 +56,8 @@ pipeline {
         string(name: 'REMOTE_HOST', defaultValue: '43.163.224.166', description: 'Docker 应用服务器 IP（从 Harbor 拉取镜像并启动容器）')
         string(name: 'REMOTE_DEPLOY_DIR', defaultValue: '/opt/docker/jenkins-demo', description: '远程服务器部署目录')
         string(name: 'APP_PORT', defaultValue: '8081', description: '容器对外映射端口')
+        choice(name: 'ACTION', choices: ['DEPLOY', 'ROLLBACK'], description: '操作类型：DEPLOY 正常发布 / ROLLBACK 回滚到指定版本')
+        string(name: 'ROLLBACK_TAG', defaultValue: '', description: '回滚时填写目标镜像标签（构建号，如 12），正常发布留空')
         booleanParam(name: 'BUILD_DOCKER_IMAGE', defaultValue: true, description: '是否构建 Docker 镜像')
         booleanParam(name: 'PUSH_IMAGE', defaultValue: true, description: '是否推送镜像到仓库')
         booleanParam(name: 'DEPLOY_TO_REMOTE', defaultValue: true, description: '是否部署到远程服务器')
@@ -52,6 +65,7 @@ pipeline {
 
     stages {
         stage('Checkout') {
+            when { expression { return params.ACTION == 'DEPLOY' } }
             steps {
                 echo 'Checking out code...'
                 sh '''
@@ -61,6 +75,7 @@ pipeline {
             }
         }
         stage('Vue Build') {
+            when { expression { return params.ACTION == 'DEPLOY' } }
             steps {
                 echo "===== 开始 Vue 项目构建 ====="
                 sh '''
@@ -83,6 +98,7 @@ pipeline {
             }
         }
         stage('Verify') {
+            when { expression { return params.ACTION == 'DEPLOY' } }
             steps {
                 sh 'ls -la dist/'
                 echo "构建完成：${env.BUILD_URL}"
@@ -90,7 +106,7 @@ pipeline {
         }
         stage('Docker Build') {
             when {
-                expression { return params.BUILD_DOCKER_IMAGE }
+                expression { return params.ACTION == 'DEPLOY' && params.BUILD_DOCKER_IMAGE }
             }
             steps {
                 echo "===== 构建 Docker 镜像 ${params.DOCKER_IMAGE_NAME}:${params.DOCKER_IMAGE_TAG} ====="
@@ -111,7 +127,7 @@ pipeline {
         }
         stage('Docker Push') {
             when {
-                expression { return params.BUILD_DOCKER_IMAGE && params.PUSH_IMAGE }
+                expression { return params.ACTION == 'DEPLOY' && params.BUILD_DOCKER_IMAGE && params.PUSH_IMAGE }
             }
             steps {
                 echo "===== 推送 Docker 镜像到 Harbor ====="
@@ -119,10 +135,13 @@ pipeline {
                     sh """
                     set -e
                     echo "\$DOCKER_PASS" | docker login ${params.DOCKER_REGISTRY} -u "\$DOCKER_USER" --password-stdin
-                    FULL_IMAGE="${params.DOCKER_REGISTRY}/${params.HARBOR_PROJECT}/${params.DOCKER_IMAGE_NAME}:${params.DOCKER_IMAGE_TAG}"
-                    docker tag ${params.DOCKER_IMAGE_NAME}:${params.DOCKER_IMAGE_TAG} "\$FULL_IMAGE"
-                    docker push "\$FULL_IMAGE"
-                    echo "镜像推送完成: \$FULL_IMAGE"
+                    LATEST_IMAGE="${params.DOCKER_REGISTRY}/${params.HARBOR_PROJECT}/${params.DOCKER_IMAGE_NAME}:${params.DOCKER_IMAGE_TAG}"
+                    VERSION_IMAGE="${params.DOCKER_REGISTRY}/${params.HARBOR_PROJECT}/${params.DOCKER_IMAGE_NAME}:${env.BUILD_NUMBER}"
+                    docker tag ${params.DOCKER_IMAGE_NAME}:${params.DOCKER_IMAGE_TAG} "\$LATEST_IMAGE"
+                    docker tag ${params.DOCKER_IMAGE_NAME}:${params.DOCKER_IMAGE_TAG} "\$VERSION_IMAGE"
+                    docker push "\$LATEST_IMAGE"
+                    docker push "\$VERSION_IMAGE"
+                    echo "镜像推送完成: \$LATEST_IMAGE 和 \$VERSION_IMAGE"
                     """
                 }
             }
@@ -134,7 +153,12 @@ pipeline {
             steps {
                 echo "===== 远程部署到 ${params.REMOTE_HOST} ====="
                 script {
-                    def imageRef = "${params.DOCKER_REGISTRY}/${params.HARBOR_PROJECT}/${params.DOCKER_IMAGE_NAME}:${params.DOCKER_IMAGE_TAG}"
+                    if (params.ACTION == 'ROLLBACK' && !params.ROLLBACK_TAG?.trim()) {
+                        error '回滚模式必须填写 ROLLBACK_TAG（要恢复的镜像构建号）'
+                    }
+                    def deployTag = getDeployTag()
+                    def imageRef = "${params.DOCKER_REGISTRY}/${params.HARBOR_PROJECT}/${params.DOCKER_IMAGE_NAME}:${deployTag}"
+                    echo "===== 部署镜像: ${imageRef} ====="
 
                     def remoteCmd = "set -e; " +
                         "mkdir -p ${params.REMOTE_DEPLOY_DIR}; " +
@@ -185,7 +209,8 @@ pipeline {
 ${getGitCommitLog(1)}
 
 部署信息
-  镜像地址: ${params.DOCKER_REGISTRY}/${params.HARBOR_PROJECT}/${params.DOCKER_IMAGE_NAME}:${params.DOCKER_IMAGE_TAG}
+  操作类型: ${params.ACTION == 'ROLLBACK' ? '回滚' : '发布'}
+  镜像地址: ${params.DOCKER_REGISTRY}/${params.HARBOR_PROJECT}/${params.DOCKER_IMAGE_NAME}:${getDeployTag()}
   目标服务器: ${params.REMOTE_HOST}:${params.APP_PORT}
   容器名称: ${params.DOCKER_IMAGE_NAME}
   测试地址：http://${params.REMOTE_HOST}:${params.APP_PORT}
@@ -217,7 +242,8 @@ ${getGitCommitLog(1)}
 ${getGitCommitLog(5)}
 
 部署信息
-  镜像地址: ${params.DOCKER_REGISTRY}/${params.HARBOR_PROJECT}/${params.DOCKER_IMAGE_NAME}:${params.DOCKER_IMAGE_TAG}
+  操作类型: ${params.ACTION == 'ROLLBACK' ? '回滚' : '发布'}
+  镜像地址: ${params.DOCKER_REGISTRY}/${params.HARBOR_PROJECT}/${params.DOCKER_IMAGE_NAME}:${getDeployTag()}
   目标服务器: ${params.REMOTE_HOST}:${params.APP_PORT}
 
 失败详情请查看构建日志（Console Output）
