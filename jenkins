@@ -34,10 +34,20 @@ pipeline {
                 sh '''
                 set -e
                 cd jenkins_vue_demo
+                echo "===== 当前目录: $(pwd) ====="
                 node -v
                 npm -v
                 npm ci
+                echo "===== 开始执行 npm run build ====="
                 npm run build
+                echo "===== 检查构建产物 ====="
+                if [ ! -d dist ]; then
+                    echo "错误：npm run build 执行完毕但未生成 dist 目录"
+                    echo "当前目录内容："
+                    ls -la
+                    exit 1
+                fi
+                ls -la dist/
                 '''
             }
         }
