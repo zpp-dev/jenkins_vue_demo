@@ -188,7 +188,7 @@ ${getGitCommitLog(1)}
   镜像地址: ${params.DOCKER_REGISTRY}/${params.HARBOR_PROJECT}/${params.DOCKER_IMAGE_NAME}:${params.DOCKER_IMAGE_TAG}
   目标服务器: ${params.REMOTE_HOST}:${params.APP_PORT}
   容器名称: ${params.DOCKER_IMAGE_NAME}
-  测试地址：${params.REMOTE_HOST}:${params.APP_PORT}
+  测试地址：http://${params.REMOTE_HOST}:${params.APP_PORT}
 
 构建地址
   ${env.BUILD_URL}
